@@ -4,13 +4,13 @@ mkdir temp
 mkdir result
 mkdir fastq
 
-#1.2 开始merge
+#1.2 merge
 rm -f temp/*.fq temp/*.log
 
 for r1 in fastq/*_R1.fastq; do
     sample=$(basename "$r1" _R1.fastq)
-    [ -f "fastq/${sample}_R2.fastq" ] || { echo "缺 R2: $sample" >&2; continue; }
-
+    [ -f "fastq/${sample}_R2.fastq" ] || { echo "Missing R2: $sample" >&2; continue; }
+    
     usearch -fastq_mergepairs "$r1" -reverse "fastq/${sample}_R2.fastq" \
       -fastq_maxdiffs 5 -fastq_minovlen 30 \
       -fastq_minmergelen 250 -fastq_maxmergelen 550 \
@@ -20,25 +20,23 @@ done
 
 ls temp/*.fq | wc -l
 
-#1.3 合并成一个 fq
+#1.3
 cat temp/*.fq > temp/merge.fq
 
-#1.4 合并成一个 log
+#1.4
 find temp -maxdepth 1 -name '*.log' ! -name 'merge.log' | sort | while read -r f; do
     echo "=== $(basename "${f%.log}") ==="
     cat "$f"
 done > temp/merge.tmp
 mv temp/merge.tmp temp/merge.log
 
-#1.5 删掉中间文件，只留两个
+#1.5
 find temp -maxdepth 1 -type f ! -name 'merge.fq' ! -name 'merge.log' -delete
 
-echo "完成: $(($(wc -l < temp/merge.fq) / 4)) 条读长"
 
 
 
-
-### 2.0 检查序列方向：输出的merged1.fq文件仅含有正向的，反向的进行了反向互补。未定向的丢弃了。用的是nfixdb数据库
+### 2.0
 usearch -orient temp/merge.fq \
   -db /disks/node3_RAID6_120TB/zhaoyuwei/db/NFixDB_gaby_zehr/raw/nfixdb/nifH_01052024.fna \
   -id 0.7 \
@@ -46,46 +44,36 @@ usearch -orient temp/merge.fq \
   -tabbedout temp/orient_report.txt 2>&1 | tail -1 | tee -a temp/orient_summary.txt
   
   
-### 3.0  按相应的引物进行切除！！！
-# ① 5′ 端：按引物序列切左端:polF:以p3为例
+### 3.0
+# ① 5′ , Taking the P3 study as an example.
 cutadapt -g TGCGAYCCSAARGCBGACTC \
   --discard-untrimmed -e 0.15 --minimum-length 250 \
   -o temp/fivep.fq temp/merge1.fq
   
-# ② 3′ 端：从右边切掉 20 个碱基，（其他文章按相应引物长度切除）,以p3为例
+# ② 3′ , Taking the P3 study as an example.
 usearch -fastx_truncate temp/fivep.fq -stripright 20 \
   -fastqout temp/noprimer.fq  
   
-# ③ 检查：切引物的保留率
-before=$(awk 'END{print NR/4}' temp/merge1.fq)
-after=$(awk 'END{print NR/4}'  temp/fivep.fq)
-echo "切引物前: $before"
-echo "切引物后: $after"
-awk -v b="$before" -v a="$after" 'BEGIN{
-  p = b ? 100*a/b : 0
-  printf "保留率:   %.1f%%\n", p
-  if (p < 80) print "⚠️  保留率偏低 —— 检查引物序列是否写对！"
-}'
 
-###3.2 质控前先运行这一步，看中位数，最大值是多少
+###3.2
 fastx-utils info temp/noprimer.fq
 
 usearch --fastq_eestats2 temp/noprimer.fq -output result/eestats2.txt -length_cutoffs 250,500,10
 
-#改参数的位置：cut长度按研究而定,以p3为例
+#Taking the P3 study as an example.
 usearch -fastq_filter temp/noprimer.fq \
   -fastq_trunclen 310 -fastq_maxee 1.0 -fastq_maxns 0 \
   -fastaout temp/filtered.fa
-echo "质控后: $(grep -c '^>' temp/filtered.fa)"
+echo "After quality control: $(grep -c '^>' temp/filtered.fa)"
 
-#去冗余
+#
 usearch -fastx_uniques temp/filtered.fa -fastaout temp/uniques.fa -sizeout -relabel Uniq
 
 nohup usearch -unoise3 temp/uniques.fa -zotus temp/zotus_0.fa -minsize 4 &  
 
 
   
-### 4.0 确保输出目录存在
+### 4.0
 ROOT=$(pwd)
 mkdir -p "$ROOT/framebot_out"
 
@@ -102,18 +90,18 @@ java -Xmx8g -cp "/disks/node3_RAID6_120TB/zhaoyuwei/soft/FrameBot.jar:/disks/nod
   
   
 
-###5.0 构建zOTU table
-  # ① 取出通过 FrameBot 的 ASV ID
+###5.0 zOTU table
+  # ① 
 grep '^STATS' framebot_out/framebot_framebot.txt | awk '{print $3}' | sort -u > temp/passed_framebot_ids.txt
 wc -l temp/passed_framebot_ids.txt
 
-# ② 从原始 ASV 里抽出这些（只筛选，不改序列）
+# ② 
 awk 'NR==FNR{k[$1]=1; next}
      /^>/{id=substr($1,2); keep=(id in k)}
      keep' temp/passed_framebot_ids.txt temp/zotus_0.fa > temp/zotus_framebot.fa
 grep -c '^>' temp/zotus_framebot.fa
 
-# ③ 建表：100% 精确匹配
+# ③ 
 mkdir -p result/otutab_exact
 usearch -otutab temp/filtered.fa -otus temp/zotus_framebot.fa \
   -id 1.0 \
@@ -122,43 +110,37 @@ usearch -otutab temp/filtered.fa -otus temp/zotus_framebot.fa \
   -notmatched result/otutab_exact/unmatched_exact.fa \
   -threads 20
 
-# ④ 核对映射率
-echo "输入 reads:    $(grep -c '^>' temp/filtered.fa)"
-echo "匹配上的:      $(awk 'FNR==1{next}{s=0;for(i=2;i<=NF;i++)s+=$i;t+=s}END{print t}' result/otutab_exact/otutab_exact.tsv)"
-echo "未匹配上的:    $(grep -c '^>' result/otutab_exact/unmatched_exact.fa)"
 
-
-
-### 6.0 识别stop codon
+### 6.0 stop codon
 
 OUT=framebot_out/psc_analysis
 mkdir -p "$OUT"
 
-#第 1 步：FrameBot 报告统计（移码、方向）
+# 1.
 {
   grep '^STATS' framebot_out/framebot_framebot.txt | awk '
   { fs=$(NF-1); rev=$NF; n++; tot+=fs
     if (fs>0) withfs++
     if (rev=="true") revc++ }
-  END{ printf "参与比对的序列:  %d\n含移码的序列:    %d  (%.2f%%)\n移码总数:        %d\n被反向互补的:    %d\n",
+  END{ printf "Sequences aligned:  %d\nSequences with frameshifts:    %d  (%.2f%%)\nTotal frameshifts:        %d\nReverse-complemented:    %d\n",
               n, withfs, 100*withfs/n, tot, revc }'
   echo ""
-  echo "移码数分布:"
+  echo "Frameshift count distribution:"
   grep '^STATS' framebot_out/framebot_framebot.txt | awk '{print $(NF-1)}' | sort -n | uniq -c
 } | tee "$OUT/01_framebot_stats.txt"
 
-#第 2 步：三个读框的终止密码子对比
+#2. 
 awk '
 /^>/ { if (id != "") rep(); id = substr($1,2); seq = ""; next }
 { seq = seq toupper($0) }
 END {
   if (id != "") rep()
-  printf "\n序列数: %d   平均长度: %.0f bp\n\n", total, len0/total
-  printf "平均每条序列的终止密码子数:\n"
-  printf "  frame 0: %7.3f   <- 你的数据\n", stops[0]/total
-  printf "  frame 1: %7.3f   <- 对照\n",  stops[1]/total
-  printf "  frame 2: %7.3f   <- 对照\n\n", stops[2]/total
-  printf "frame 0 中带终止密码子的序列: %d 条 (%.3f%%)\n", with0, 100*with0/total
+  printf "\nNumber of sequences: %d   Mean length: %.0f bp\n\n", total, len0/total
+  printf "Mean number of stop codons per sequence:\n"
+  printf "  frame 0: %7.3f   <- your data\n", stops[0]/total
+  printf "  frame 1: %7.3f   <- control\n",  stops[1]/total
+  printf "  frame 2: %7.3f   <- control\n\n", stops[2]/total
+  printf "Sequences with stop codons in frame 0: %d (%.3f%%)\n", with0, 100*with0/total
 }
 function rep(  f,i,c,n,L) {
   L = length(seq)
@@ -169,13 +151,13 @@ function rep(  f,i,c,n,L) {
       if (c == "TAA" || c == "TAG" || c == "TGA") n++
     }
     stops[f] += n
-    if (f == 0 && n > 0) { with0++; if (with0 <= 5) printf "  例: %s  len=%d  stops=%d\n", id, L, n }
+    if (f == 0 && n > 0) { with0++; if (with0 <= 5) printf "  example: %s  len=%d  stops=%d\n", id, L, n }
   }
   total++; len0 += L
 }
 ' framebot_out/framebot_corr_nucl.fasta | tee "$OUT/02_stop_by_frame.txt"
 
-#第 3 步：列出带终止密码子的 ASV
+# Step 3: list ASVs with stop codons
 awk '
 /^>/ { if(id!="") rep(); id=substr($1,2); seq=""; next }
 { seq = seq toupper($0) }
@@ -190,10 +172,10 @@ function rep(  i,c,n) {
 }
 ' framebot_out/framebot_corr_nucl.fasta > "$OUT/03_psc_ids.txt"
 
-echo "带终止密码子的 ASV 数: $(wc -l < "$OUT/03_psc_ids.txt")"
+echo "Number of ASVs with stop codons: $(wc -l < "$OUT/03_psc_ids.txt")"
 head -20 "$OUT/03_psc_ids.txt"
 
-#第 4.1 步：这些 ASV 的身份和移码情况
+# Step 4.1: identity and frameshift status of these ASVs
 grep '^STATS' framebot_out/framebot_framebot.txt > "$OUT/_stats.tmp"
 
 {
@@ -205,60 +187,60 @@ grep '^STATS' framebot_out/framebot_framebot.txt > "$OUT/_stats.tmp"
 
 rm -f "$OUT/_stats.tmp"
 
-echo "=== 04_psc_detail.txt 前 5 行 ==="
+echo "=== 04_psc_detail.txt first 5 lines ==="
 head -5 "$OUT/04_psc_detail.txt"
 
-# 第 4.2 步：从 PSC 名单里筛出无移码的
+# Step 4.2: select PSC ASVs without frameshifts
 awk -F'\t' 'NR>1 && $2 == 0 {print $1}' "$OUT/04_psc_detail.txt" \
   > "$OUT/03b_psc_ids_clean.txt"
 
 echo ""
-echo "带终止密码子的 ASV 总数:   $(($(wc -l < "$OUT/04_psc_detail.txt") - 1))"
-echo "  其中无移码（主分析用）: $(wc -l < "$OUT/03b_psc_ids_clean.txt")"
-echo "  有移码（单独讨论）:     $(awk -F'\t' 'NR>1 && $2 > 0' "$OUT/04_psc_detail.txt" | wc -l)"
+echo "Total ASVs with stop codons:   $(($(wc -l < "$OUT/04_psc_detail.txt") - 1))"
+echo "  without frameshifts (main analysis): $(wc -l < "$OUT/03b_psc_ids_clean.txt")"
+echo "  with frameshifts (discussed separately): $(awk -F'\t' 'NR>1 && $2 > 0' "$OUT/04_psc_detail.txt" | wc -l)"
 echo ""
-echo "--- 有移码的那几条 ---"
+echo "--- ASVs with frameshifts ---"
 awk -F'\t' 'NR>1 && $2 > 0' "$OUT/04_psc_detail.txt"
 
-#第 5 步：有移码的 ASV 列表
+# Step 5: list ASVs with frameshifts
 grep '^STATS' framebot_out/framebot_framebot.txt | \
   awk '$(NF-1)>0 {print $3}' > "$OUT/05_frameshift_ids.txt"
 
-echo "有移码的 ASV 数: $(wc -l < "$OUT/05_frameshift_ids.txt")"
+echo "Number of ASVs with frameshifts: $(wc -l < "$OUT/05_frameshift_ids.txt")"
 
 
-# ══════════════════════════════════════════════════
-# 第 6 步：频率（全表）
-# 突变概率 = 无移码 PSC reads / 非移码 reads
-# ══════════════════════════════════════════════════
+# ==================================================
+# Step 6: frequency (whole table)
+# mutation probability = non-frameshift PSC reads / non-frameshift reads
+# ==================================================
 OUT=framebot_out/psc_analysis
 OTU=result/otutab_exact/otutab_exact.tsv
 PSC=$OUT/03b_psc_ids_clean.txt
 FS=$OUT/05_frameshift_ids.txt
 
 {
-  echo "=== OTU 表核对 ==="
-  echo "表内总 reads: $(awk 'FNR==1{next} {s=0; for(i=2;i<=NF;i++) s+=$i; tot+=s} END{print tot}' "$OTU")"
-  echo "输入 reads:   $(grep -c '^>' temp/filtered.fa)"
+  echo "=== OTU table check ==="
+  echo "Total reads in table: $(awk 'FNR==1{next} {s=0; for(i=2;i<=NF;i++) s+=$i; tot+=s} END{print tot}' "$OTU")"
+  echo "Input reads:   $(grep -c '^>' temp/filtered.fa)"
   echo ""
 
-  echo "=== 非移码序列中的 PSC 突变概率（全表） ==="
+  echo "=== PSC mutation probability in non-frameshift sequences (whole table) ==="
   awk '
-    # 第一个文件：无移码 PSC ASV 名单
+    # File 1: clean PSC ASV list (no frameshifts)
     FILENAME==ARGV[1] {
       gsub(/\r$/,"",$1)
       psc[$1]=1
       next
     }
 
-    # 第二个文件：所有移码 ASV 名单
+    # File 2: all frameshift ASV list
     FILENAME==ARGV[2] {
       gsub(/\r$/,"",$1)
       fs[$1]=1
       next
     }
 
-    # 第三个文件：OTU 表，跳过表头
+    # File 3: OTU table, skip header
     FNR==1 {
       next
     }
@@ -280,12 +262,12 @@ FS=$OUT/05_frameshift_ids.txt
     END {
       nonframeshift_reads = total_reads - frameshift_reads
 
-      printf "总 reads:            %d\n", total_reads
-      printf "移码 reads:          %d\n", frameshift_reads
-      printf "非移码 reads:        %d\n", nonframeshift_reads
-      printf "无移码 PSC reads:    %d\n", psc_reads
+      printf "Total reads:            %d\n", total_reads
+      printf "Frameshift reads:          %d\n", frameshift_reads
+      printf "Non-frameshift reads:        %d\n", nonframeshift_reads
+      printf "Clean PSC reads:    %d\n", psc_reads
       printf "\n"
-      printf "突变概率: %d / %d = %.6f%%\n", \
+      printf "Mutation probability: %d / %d = %.6f%%\n", \
              psc_reads, \
              nonframeshift_reads, \
              (nonframeshift_reads ? 100*psc_reads/nonframeshift_reads : 0)
@@ -294,11 +276,11 @@ FS=$OUT/05_frameshift_ids.txt
 } | tee "$OUT/06_frequencies_nonframeshift_denominator.txt"
 
 
-# ══════════════════════════════════════════════════
-# 第 7 步：每个样本的非移码 PSC 突变概率
-#   突变概率 = psc_reads / nonframeshift_reads
-#   样本一条不落，PSC=0 也照样输出
-# ══════════════════════════════════════════════════
+# ==================================================
+# Step 7: per-sample non-frameshift PSC mutation probability
+#   mutation probability = psc_reads / nonframeshift_reads
+#   all samples reported, including those with PSC = 0
+# ==================================================
 OUT=framebot_out/psc_analysis
 OTU=result/otutab_exact/otutab_exact.tsv
 PSC=$OUT/03b_psc_ids_clean.txt
@@ -306,21 +288,21 @@ FS=$OUT/05_frameshift_ids.txt
 RESULT=$OUT/07_per_sample_psc_nonframeshift_denominator.tsv
 
 awk -F'\t' '
-  # 第一个文件：无移码 PSC ASV 名单
+  # File 1: clean PSC ASV list (no frameshifts)
   FILENAME==ARGV[1] {
     gsub(/\r$/,"",$1)
     psc[$1]=1
     next
   }
 
-  # 第二个文件：所有移码 ASV 名单
+  # File 2: all frameshift ASV list
   FILENAME==ARGV[2] {
     gsub(/\r$/,"",$1)
     fs[$1]=1
     next
   }
 
-  # 第三个文件：OTU 表
+  # File 3: OTU table
   FNR==1 {
     sub(/^\xef\xbb\xbf/,"",$1)
 
@@ -364,25 +346,24 @@ awk -F'\t' '
   }
 ' "$PSC" "$FS" "$OTU" > "$RESULT"
 
-echo "输出文件: $RESULT"
-echo "样本数（不含表头）: $(( $(wc -l < "$RESULT") - 1 ))"
-head -5 "$RESULT"  
+echo "Output file: $RESULT"
+echo "Number of samples (excluding header): $(( $(wc -l < "$RESULT") - 1 ))"
+head -5 "$RESULT"
 
 
-###frame 0 1 2 统计
 #!/usr/bin/env bash
 set -euo pipefail
 
 ROOT="/disks/node3_RAID6_120TB/zhaoyuwei/meta/261003"
 
-# 汇总文件夹
+# Output directory
 TABLE_DIR="$ROOT/TableS3"
 mkdir -p "$TABLE_DIR"
 
-# 所有研究逐行汇总表
+# Per-study summary table
 SUMMARY="$TABLE_DIR/TableS3_frame_comparison_by_study.tsv"
 
-# 所有研究总计表
+# Overall summary table
 TOTAL="$TABLE_DIR/TableS3_frame_comparison_total.tsv"
 
 printf "Study\tFrame\tTotal_codons\tStop_codons\tStop_codons_per_1e6_codons\tN_ZOTUs\n" > "$SUMMARY"
@@ -396,7 +377,7 @@ for d in "$ROOT"/p*/; do
   fb_fasta="$d/framebot_out/framebot_corr_nucl.fasta"
 
   if [[ ! -f "$fb_report" || ! -f "$fb_fasta" ]]; then
-    echo "跳过 $study：缺少 FrameBot 输出"
+    echo "Skipping $study: missing FrameBot output"
     continue
   fi
 
@@ -406,10 +387,10 @@ for d in "$ROOT"/p*/; do
 
   fs_tmp=$(mktemp)
 
-  # 提取含移码的 ZOTU ID
+  # Extract ZOTU IDs with frameshifts
   awk '$1 == "STATS" && $(NF-1) > 0 {print $3}' "$fb_report" > "$fs_tmp"
 
-  # 每个研究单独输出
+  # Per-study output
   printf "Frame\tTotal_codons\tStop_codons\tStop_codons_per_1e6_codons\tN_ZOTUs\n" > "$per_study"
 
   awk -v out="$per_study" '
@@ -463,17 +444,17 @@ for d in "$ROOT"/p*/; do
 
   rm -f "$fs_tmp"
 
-  # 追加到按研究汇总表
+  # Append to per-study summary table
   awk -v study="$study" '
     NR > 1 {
       print study "\t" $0
     }
   ' "$per_study" >> "$SUMMARY"
 
-  echo "已完成：$study"
+  echo "Done: $study"
 done
 
-# 所有研究按 Frame 合并
+# Merge all studies by Frame
 awk -F'\t' '
 NR == 1 {
   next
@@ -499,9 +480,9 @@ END {
 ' "$SUMMARY" > "$TOTAL"
 
 echo ""
-echo "每个研究输出："
+echo "Per-study outputs:"
 echo "  \${ROOT}/p*/framebot_out/psc_analysis/02_stop_by_frame_table.tsv"
 echo ""
-echo "汇总文件："
+echo "Summary files:"
 echo "  $SUMMARY"
 echo "  $TOTAL"
