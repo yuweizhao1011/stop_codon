@@ -351,8 +351,7 @@ echo "Number of samples (excluding header): $(( $(wc -l < "$RESULT") - 1 ))"
 head -5 "$RESULT"
 
 
-#!/usr/bin/env bash
-set -euo pipefail
+
 
 ROOT="/disks/node3_RAID6_120TB/zhaoyuwei/meta/261003"
 
